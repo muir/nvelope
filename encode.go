@@ -230,7 +230,7 @@ func MakeResponseEncoder(
 			}
 			w.WriteHeader(code)
 			_, err = w.Write(enc)
-			e2 := w.Flush()
+			e2 := w.FlushError()
 			if err == nil {
 				err = e2
 			}
@@ -257,6 +257,6 @@ func nil204(inner func() (Response, error), w *DeferredWriter) {
 	}
 	if err == nil && model == nil {
 		w.WriteHeader(204)
-		_ = w.Flush()
+		_ = w.FlushError()
 	}
 }
