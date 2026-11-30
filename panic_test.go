@@ -107,10 +107,10 @@ func abortEndpoint(flushed bool) func(*nvelope.DeferredWriter) (nvelope.Response
 		if flushed {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte("partial"))
-			if err := w.Flush(); err != nil {
+			if err := w.FlushError(); err != nil {
 				return nil, err
 			}
-			// DeferredWriter.Flush only copies into net/http's buffer.
+			// DeferredWriter.FlushError only copies into net/http's buffer.
 			// Flush the underlying writer so the partial body is on the wire.
 			w.UnderlyingWriter().(http.Flusher).Flush()
 		}

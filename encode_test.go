@@ -67,7 +67,7 @@ func TestJSONEncoderWriterDone(t *testing.T) {
 	body, resp := doTest(t,
 		func(w *nvelope.DeferredWriter) (nvelope.Response, error) {
 			http.Error(w, "never mind", http.StatusUnauthorized)
-			assert.NoError(t, w.Flush())
+			assert.NoError(t, w.FlushError())
 			return "foo", nil
 		})
 	require.Equal(t, "never mind\n", string(body))

@@ -1,7 +1,9 @@
 package nvelope
 
 import (
+	"bufio"
 	"io"
+	"net"
 	"net/http"
 
 	"github.com/pkg/errors"
@@ -9,10 +11,16 @@ import (
 
 // DeferredWriter that wraps an underlying http.ResponseWriter.
 // DeferredWriter buffers writes and headers.  The buffer can be
-// reset.  When it's time to actually write, use Flush().
+// reset.  When it's time to actually write, use Flush() or FlushError().
+//
+// DeferredWriter implements http.Flusher, http.Hijacker, and http.Pusher
+// so downstream wrappers can type-assert the optional ResponseWriter
+// interfaces.  Flush returns no error because that is the http.Flusher
+// signature.  FlushError keeps the previous error-returning commit.
 type DeferredWriter struct {
 	base        http.ResponseWriter
 	passthrough bool
+	hijacked    bool
 	header      http.Header
 	buffer      []byte
 	status      int
@@ -62,9 +70,12 @@ func (w *DeferredWriter) WriteHeader(statusCode int) {
 }
 
 // Reset empties the DeferredWriter's buffers and resets its Header
-// back to its original state.  Reset returns error if UnderlyingWriter()
-// or Flush() have been called.
+// back to its original state.  Reset returns error if UnderlyingWriter(),
+// Flush(), or Hijack() have been called.
 func (w *DeferredWriter) Reset() error {
+	if w.hijacked {
+		return errors.New("Attempt to reset a DeferredWriter after it is hijacked")
+	}
 	if w.passthrough {
 		return errors.New("Attempt to reset a DeferredWriter after it is in passthrough mode")
 	}
@@ -111,11 +122,39 @@ func (w *DeferredWriter) UnderlyingWriter() http.ResponseWriter {
 	return w.base
 }
 
-// Flush pushes the buffered write content through to the base writer.
+// Flush implements http.Flusher.  It commits deferred bytes to the base
+// writer, then flushes the base writer when that writer implements
+// http.Flusher.  Coraza calls Flush when it releases a response it is no
+// longer holding.
+//
+// Flush has no result.  Go cannot also declare Flush() error on this type,
+// so commit errors are returned by FlushError.  After a successful Hijack,
+// Flush does not write: there is no HTTP response left to send.
+func (w *DeferredWriter) Flush() {
+	if w.hijacked {
+		return
+	}
+	if !w.passthrough {
+		if err := w.FlushError(); err != nil {
+			return
+		}
+	}
+	if f, ok := w.base.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// FlushError pushes the buffered write content through to the base writer.
 // You can only flush once.  After a flush, all further calls are passed
-// through to be base writer.  WriteHeader() will be called on the base
+// through to the base writer.  WriteHeader() will be called on the base
 // writer even if there is no buffered data.
-func (w *DeferredWriter) Flush() error {
+//
+// FlushError returns an error if the writer is already in passthrough mode
+// or the connection has been hijacked.  This is the previous Flush behavior.
+func (w *DeferredWriter) FlushError() error {
+	if w.hijacked {
+		return errors.New("Attempt flush deferred writer after it is hijacked")
+	}
 	if w.passthrough {
 		return errors.New("Attempt flush deferred writer that is not deferred")
 	}
@@ -141,13 +180,46 @@ func (w *DeferredWriter) Flush() error {
 	return nil
 }
 
-// FlushIfNotFlushed calls Flush if the DeferredWriter is not in
+// FlushIfNotFlushed calls FlushError if the DeferredWriter is not in
 // passthrough mode.
 func (w *DeferredWriter) FlushIfNotFlushed() error {
+	if w.hijacked {
+		return errors.New("Attempt flush deferred writer after it is hijacked")
+	}
 	if !w.passthrough {
-		return w.Flush()
+		return w.FlushError()
 	}
 	return nil
+}
+
+// Hijack implements http.Hijacker.  It calls the base writer's Hijack and
+// does not flush deferred bytes first.  After a successful hijack, Flush
+// does not write, and FlushError and Reset return errors, because there is
+// no HTTP response left to send or replace.
+func (w *DeferredWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if w.hijacked {
+		return nil, nil, errors.New("Attempt to hijack a DeferredWriter after it is hijacked")
+	}
+	hj, ok := w.base.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("base ResponseWriter does not implement http.Hijacker")
+	}
+	conn, buf, err := hj.Hijack()
+	if err != nil {
+		return conn, buf, err
+	}
+	w.hijacked = true
+	return conn, buf, nil
+}
+
+// Push implements http.Pusher.  It delegates to the base writer when that
+// writer implements http.Pusher.  Deferred bytes are left buffered.
+func (w *DeferredWriter) Push(target string, opts *http.PushOptions) error {
+	pusher, ok := w.base.(http.Pusher)
+	if !ok {
+		return http.ErrNotSupported
+	}
+	return pusher.Push(target, opts)
 }
 
 // Done returns true if the DeferredWriter is in passthrough mode.
