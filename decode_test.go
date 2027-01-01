@@ -3,9 +3,11 @@ package nvelope_test
 import (
 	"encoding/xml"
 	"fmt"
+	"net/http"
 	"net/url"
 	"testing"
 
+	"github.com/muir/nject/v2"
 	"github.com/muir/nvelope"
 
 	"github.com/stretchr/testify/assert"
@@ -184,6 +186,63 @@ func TestDecodeQueryCookieParameters(t *testing.T) {
 	assert.Equal(t, `200->{"S":"yip"}`, do("/x", cookie("S", "yip")))
 	assert.Equal(t, `200->{"A1":["eee"]}`, do("/x", cookie("A1", "eee")))
 	assert.Equal(t, `200->{"A3":["cow","boy"]}`, do("/x", cookie("A3", "cow,boy")))
+}
+
+func TestDecodeCookieParameters(t *testing.T) {
+	do := captureOutput("/x", func(s struct {
+		S       string         `json:",omitempty" nvelope:"cookie,name=s"`
+		SP      *string        `json:",omitempty" nvelope:"cookie,name=sp"`
+		I       int            `json:",omitempty" nvelope:"cookie,name=i"`
+		IP      *int           `json:",omitempty" nvelope:"cookie,name=ip"`
+		B       *bool          `json:",omitempty" nvelope:"cookie,name=b"`
+		F       Foo            `json:",omitempty" nvelope:"cookie,name=f"`
+		Ints    []int          `json:",omitempty" nvelope:"cookie,name=ints"`
+		Arr     *[2]int        `json:",omitempty" nvelope:"cookie,name=arr"`
+		M       map[string]int `json:",omitempty" nvelope:"cookie,name=m"`
+		JSONArr []int          `json:",omitempty" nvelope:"cookie,name=jsonarr,content=application/json"`
+		XMLObj  *thing         `json:",omitempty" nvelope:"cookie,name=xmlobj,content=application/xml"`
+		Emb     *struct {
+			Int    int    `json:",omitempty" nvelope:"eint"`
+			String string `json:",omitempty"`
+		} `json:",omitempty" nvelope:"cookie,name=emb"`
+	},
+	) (nvelope.Response, error) {
+		return s, nil
+	})
+
+	assert.Equal(t, `200->{}`, do("/x"))
+	assert.Equal(t, `200->{"S":"hello"}`, do("/x", cookie("s", "hello")))
+	assert.Equal(t, `200->{"SP":"world"}`, do("/x", cookie("sp", "world")))
+	assert.Equal(t, `200->{"I":42}`, do("/x", cookie("i", "42")))
+	assert.Equal(t, `200->{"IP":-7}`, do("/x", cookie("ip", "-7")))
+	assert.Equal(t, `200->{"B":false}`, do("/x", cookie("b", "false")))
+	assert.Equal(t, `200->{"F":"~bar~"}`, do("/x", cookie("f", "bar")))
+	assert.Equal(t, `200->{"Ints":[1,2,3]}`, do("/x", cookie("ints", "1,2,3")))
+	assert.Equal(t, `200->{"Arr":[5,0]}`, do("/x", cookie("arr", "5")))
+	assert.Equal(t, `200->{"M":{"a":1,"b":2}}`, do("/x", cookie("m", "a,1,b,2")))
+	assert.Equal(t, `200->{"Emb":{"Int":9,"String":"ok"}}`, do("/x", cookie("emb", "eint,9,String,ok")))
+	assert.Equal(t, `200->{"JSONArr":[1,2]}`, do("/x", header("Cookie", `jsonarr=[1,2]`)))
+	assert.Equal(t, `200->{"XMLObj":{"I":3,"F":1.5}}`, do("/x", header("Cookie", `xmlobj=<thing><I>3</I><F>1.5</F></thing>`)))
+	assert.Equal(t, `200->{"S":"a","I":7,"B":true}`, do("/x", cookie("s", "a"), cookie("i", "7"), cookie("b", "true")))
+
+	badResp := do("/x", cookie("i", "notanint"))
+	assert.Contains(t, badResp, "400->")
+	assert.Contains(t, badResp, "cookie parameter i into field I")
+}
+
+func TestDecodeCookieExplodeRejectedForSlice(t *testing.T) {
+	var fn func(*http.Request) (nvelope.Response, error)
+	seq := nject.Sequence("test",
+		nvelope.GenerateDecoder(),
+		func(s struct {
+			A []string `nvelope:"cookie,name=a,explode=true"`
+		}) (nvelope.Response, error) {
+			return s, nil
+		},
+	)
+	err := seq.Bind(&fn, nil)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "explode=true not supported for cookies")
 }
 
 func TestDecodeQueryPathParameters(t *testing.T) {
